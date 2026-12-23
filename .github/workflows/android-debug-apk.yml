@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       max_app_url:
-        description: "HTTPS URL of your deployed MAX AI web app (no trailing slash needed)"
+        description: "Permanent deployed HTTPS URL of your MAX AI production server (do not use localhost or ais-pre/ais-dev preview links)"
         required: false
-        default: "https://ais-pre-aqa2l2d6wrpo36b43z7mtw-285465128119.asia-northeast1.run.app"
+        default: ""
         type: string
   push:
     paths:
@@ -39,14 +39,19 @@ jobs:
           fi
           echo "Security check passed: zero hardcoded API keys in android/."
 
-      - name: Validate HTTPS MAX_APP_URL
+      - name: Validate HTTPS Production MAX_APP_URL
         id: url_check
         env:
           INPUT_URL: ${{ github.event.inputs.max_app_url }}
+          REPO_URL: ${{ vars.MAX_APP_URL }}
         run: |
-          DEFAULT_URL="https://ais-pre-aqa2l2d6wrpo36b43z7mtw-285465128119.asia-northeast1.run.app"
-          TARGET_URL="${INPUT_URL:-$DEFAULT_URL}"
-          TARGET_URL="$(echo "$TARGET_URL" | xargs)"
+          TARGET_URL="${INPUT_URL:-$REPO_URL}"
+          TARGET_URL="$(printf '%s' "$TARGET_URL" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -z "$TARGET_URL" ]; then
+            echo "::warning::No MAX_APP_URL provided. Debug APK will open the built-in MAX AI Server Setup screen so you can enter your deployed HTTPS URL on your phone."
+            echo "max_app_url=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$TARGET_URL" in
             https://*) ;;
             *)
@@ -54,12 +59,35 @@ jobs:
               exit 1
               ;;
           esac
-          if echo "$TARGET_URL" | grep -qE '["\\]|[[:space:]]'; then
+          if printf '%s' "$TARGET_URL" | grep -qE '["\\]|[[:space:]]'; then
             echo "::error::MAX_APP_URL contains disallowed quotes, backslashes, or whitespace."
             exit 1
           fi
+          if printf '%s' "$TARGET_URL" | grep -qE '^https://[^/?#]*@'; then
+            echo "::error::MAX_APP_URL must not contain embedded credentials."
+            exit 1
+          fi
+          if printf '%s' "$TARGET_URL" | grep -qE '^https://\[::1\]([:/?#]|$)'; then
+            echo "::error::MAX_APP_URL must not point to an IPv6 loopback address ([::1])."
+            exit 1
+          fi
+          HOST="$(printf '%s' "$TARGET_URL" | sed -E 's|^https://([^/?#:]+).*$|\1|' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$HOST" ]; then
+            echo "::error::MAX_APP_URL must include a valid hostname."
+            exit 1
+          fi
+          case "$HOST" in
+            localhost|127.0.0.1|10.0.2.2|0.0.0.0|::1|*.local)
+              echo "::error::MAX_APP_URL must not point to localhost or a loopback address ($HOST)."
+              exit 1
+              ;;
+          esac
+          if printf '%s' "$HOST" | grep -qE '^ais-(dev|pre)-[a-z0-9-]+\..*run\.app$'; then
+            echo "::error::MAX_APP_URL must not use a temporary Google AI Studio preview URL ($HOST). Deploy MAX AI to a permanent HTTPS production URL first."
+            exit 1
+          fi
           echo "max_app_url=$TARGET_URL" >> "$GITHUB_OUTPUT"
-          echo "Validated target HTTPS URL: $TARGET_URL"
+          echo "Validated target HTTPS production URL: $TARGET_URL"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
@@ -81,7 +109,12 @@ jobs:
         working-directory: android
         env:
           MAX_APP_URL: ${{ steps.url_check.outputs.max_app_url }}
-        run: gradle --no-daemon --stacktrace assembleDebug -PMAX_APP_URL="$MAX_APP_URL"
+        run: |
+          if [ -n "$MAX_APP_URL" ]; then
+            gradle --no-daemon --stacktrace assembleDebug -PMAX_APP_URL="$MAX_APP_URL"
+          else
+            gradle --no-daemon --stacktrace assembleDebug
+          fi
 
       - name: Verify APK output & checksum
         id: apk_info
@@ -95,12 +128,16 @@ jobs:
           SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
           echo "APK built successfully: $APK_PATH ($SIZE_BYTES bytes)"
           echo "SHA-256: $SHA256"
+          TARGET_LABEL="${{ steps.url_check.outputs.max_app_url }}"
+          if [ -z "$TARGET_LABEL" ]; then
+            TARGET_LABEL="(not set — opens built-in Debug Server Setup screen)"
+          fi
           {
             echo "### MAX AI Call Assistant Debug APK"
             echo "- **File:** \`app-debug.apk\`"
             echo "- **Size:** $SIZE_BYTES bytes"
             echo "- **SHA-256:** \`$SHA256\`"
-            echo "- **Target URL:** \`${{ steps.url_check.outputs.max_app_url }}\`"
+            echo "- **Target URL:** \`$TARGET_LABEL\`"
             echo "- **Note:** Real cellular call-audio capture/TTS injection is restricted on Android 10–15 without a carrier/SIP relay. Test on a physical phone after granting permissions."
           } >> "$GITHUB_STEP_SUMMARY"
 

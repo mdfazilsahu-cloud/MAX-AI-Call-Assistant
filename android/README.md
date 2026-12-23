@@ -15,10 +15,12 @@ You can build and download the debug APK **entirely from your Android phone** us
 2. Tap the **Actions** tab.
 3. Select **Build Android Debug APK**.
 4. Tap **Run workflow**.
-   - Leave `max_app_url` blank to use the default deployed HTTPS URL, **or** paste your own deployed `https://` MAX AI URL.
+   - Paste your **permanent deployed `https://` MAX AI production URL** into `max_app_url` (or save it once under GitHub **Settings → Secrets and variables → Actions → Variables** as `MAX_APP_URL`).
+   - Do **not** use `localhost` or temporary Google AI Studio preview links (`ais-dev-*` / `ais-pre-*`)—they return `net::ERR_HTTP_RESPONSE_CODE_FAILURE` inside standalone Android WebViews and are blocked automatically.
+   - If left blank for a debug build, the app opens a built-in **Production HTTPS URL (Debug Setup)** screen so you can paste the URL directly on your phone.
 5. Wait roughly **3–6 minutes** until the workflow shows a green checkmark (`Success`).
 
-> **Note:** The APK is **not** built yet until this GitHub Actions workflow actually succeeds with a green checkmark.
+> **Note:** Release builds strictly require `-PMAX_APP_URL="https://your-production-domain"` and refuse empty, `localhost`, or temporary preview URLs. The APK is **not** built yet until the GitHub Actions workflow succeeds with a green checkmark.
 
 ### Step 3: Download & Install the APK on Your Android Phone
 1. Tap the completed workflow run → scroll to **Artifacts**.

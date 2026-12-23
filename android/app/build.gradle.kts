@@ -1,17 +1,58 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
-val rawMaxAppUrl: String = (project.findProperty("MAX_APP_URL") as String?)?.trim()
-    ?: "https://ais-pre-aqa2l2d6wrpo36b43z7mtw-285465128119.asia-northeast1.run.app"
+val isReleaseBuild: Boolean = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
 
-require(rawMaxAppUrl.startsWith("https://")) {
-    "MAX_APP_URL must start with https:// (got invalid URL scheme)."
+val rawMaxAppUrl: String = (
+    (project.findProperty("MAX_APP_URL") as String?)
+        ?: System.getenv("MAX_APP_URL")
+        ?: ""
+    ).trim()
+
+fun validateProductionUrl(candidate: String, requireNonEmpty: Boolean) {
+    if (candidate.isEmpty()) {
+        if (requireNonEmpty) {
+            throw GradleException(
+                "MAX_APP_URL is required for release builds. Pass -PMAX_APP_URL=\"https://your-production-domain\"."
+            )
+        }
+        return
+    }
+    require(candidate.startsWith("https://")) {
+        "MAX_APP_URL must start with https:// (received invalid scheme)."
+    }
+    require(!candidate.contains('"') && !candidate.contains('\\') && !candidate.any { it.isWhitespace() }) {
+        "MAX_APP_URL must not contain quotes, backslashes, or whitespace."
+    }
+    val parsed = try {
+        URI(candidate)
+    } catch (ex: Exception) {
+        throw GradleException("MAX_APP_URL is not a valid URI: ${ex.message}")
+    }
+    require(parsed.userInfo == null) {
+        "MAX_APP_URL must not contain embedded credentials."
+    }
+    val host = parsed.host?.lowercase()?.trim().orEmpty()
+    require(host.isNotEmpty()) {
+        "MAX_APP_URL must include a valid hostname."
+    }
+    val blockedExactHosts = setOf("localhost", "127.0.0.1", "10.0.2.2", "0.0.0.0", "::1", "[::1]")
+    require(host !in blockedExactHosts && !host.endsWith(".local")) {
+        "MAX_APP_URL must not point to localhost or a local loopback address ($host)."
+    }
+    val isAiStudioPreviewHost = Regex("^ais-(dev|pre)-[a-z0-9-]+\\..*run\\.app$").matches(host)
+    require(!isAiStudioPreviewHost) {
+        "MAX_APP_URL must not use a temporary Google AI Studio preview URL ($host). Deploy your app to a permanent HTTPS production URL first."
+    }
 }
-require(!rawMaxAppUrl.contains('"') && !rawMaxAppUrl.contains('\\') && !rawMaxAppUrl.any { it.isWhitespace() }) {
-    "MAX_APP_URL must not contain quotes, backslashes, or whitespace."
-}
+
+validateProductionUrl(rawMaxAppUrl, requireNonEmpty = isReleaseBuild)
 
 android {
     namespace = "com.maxai.callassistant"
