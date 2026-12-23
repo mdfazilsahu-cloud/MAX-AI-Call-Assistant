@@ -1,0 +1,6 @@
+{
+  "name": "RoboBuddy AI",
+  "description": "MAX AI — a mobile-first 3D talking robot companion with expressive eyes, real-time lip-sync, and conversational support for Tamil, Tanglish, and English.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

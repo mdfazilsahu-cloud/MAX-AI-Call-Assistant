@@ -1,0 +1,282 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', 'Plus Jakarta Sans', 'Noto Sans Tamil', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'Noto Sans Tamil', system-ui, sans-serif;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #070b1a;
+    color: #f1f5f9;
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Custom subtle scrollbars for chat history */
+.chat-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.35);
+  border-radius: 9999px;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.6);
+}
+
+/* Birthday Surprise Mode animations */
+@keyframes bday-confetti-fall {
+  0% {
+    transform: translate3d(0, -12vh, 0) rotate(0deg) scale(1);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--bday-drift, 40px), 108vh, 0) rotate(var(--bday-spin, 720deg)) scale(0.9);
+    opacity: 0;
+  }
+}
+
+@keyframes bday-balloon-float {
+  0% {
+    transform: translate3d(0, 112vh, 0) rotate(-4deg);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.92;
+  }
+  50% {
+    transform: translate3d(var(--bday-sway, 18px), 42vh, 0) rotate(5deg);
+    opacity: 0.95;
+  }
+  90% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(calc(var(--bday-sway, 18px) * -0.6), -22vh, 0) rotate(-4deg);
+    opacity: 0;
+  }
+}
+
+@keyframes bday-sparkle-pop {
+  0%,
+  100% {
+    transform: scale(0.6) rotate(0deg);
+    opacity: 0.25;
+  }
+  50% {
+    transform: scale(1.25) rotate(22deg);
+    opacity: 1;
+  }
+}
+
+@keyframes bday-card-enter {
+  0% {
+    transform: translate3d(0, 28px, 0) scale(0.95);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+.bday-confetti-piece {
+  position: absolute;
+  top: -24px;
+  will-change: transform, opacity;
+  animation-name: bday-confetti-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.bday-balloon {
+  position: absolute;
+  bottom: -120px;
+  will-change: transform, opacity;
+  animation-name: bday-balloon-float;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.bday-sparkle {
+  animation: bday-sparkle-pop 2.2s ease-in-out infinite;
+}
+
+.bday-card-enter {
+  animation: bday-card-enter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bday-confetti-piece,
+  .bday-balloon,
+  .bday-sparkle,
+  .bday-card-enter,
+  .arena-confetti-piece,
+  .arena-hint-pulse,
+  .xray-scan-line,
+  .xray-radar-sweep,
+  .xray-node-pulse,
+  .xray-grid-drift {
+    animation: none !important;
+  }
+  .arena-card-inner {
+    transition: none !important;
+  }
+}
+
+/* MAX Game Arena 3D flip cards & victory confetti */
+.arena-card-perspective {
+  perspective: 900px;
+}
+
+.arena-card-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.arena-card-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.arena-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.arena-card-back {
+  transform: rotateY(180deg);
+}
+
+@keyframes arena-confetti-burst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.8) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--arena-dx, 40px), var(--arena-dy, 140px), 0)
+      scale(0.95)
+      rotate(var(--arena-rot, 360deg));
+    opacity: 0;
+  }
+}
+
+.arena-confetti-piece {
+  position: absolute;
+  top: 22%;
+  left: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: arena-confetti-burst 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes arena-hint-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.045);
+    opacity: 0.9;
+  }
+}
+
+.arena-hint-pulse {
+  animation: arena-hint-pulse 0.75s ease-in-out infinite;
+}
+
+/* Closed Bag Scanner simulated X-ray animations */
+@keyframes xray-scan-line {
+  0% {
+    top: 3%;
+    opacity: 0.25;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    top: 94%;
+    opacity: 0.25;
+  }
+}
+
+.xray-scan-line {
+  animation: xray-scan-line 2.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+@keyframes xray-radar-sweep {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.xray-radar-sweep {
+  animation: xray-radar-sweep 7s linear infinite;
+}
+
+@keyframes xray-node-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.5;
+  }
+}
+
+.xray-node-pulse {
+  animation: xray-node-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes xray-grid-drift {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 0 40px;
+  }
+}
+
+.xray-grid-drift {
+  animation: xray-grid-drift 4s linear infinite;
+}
+
