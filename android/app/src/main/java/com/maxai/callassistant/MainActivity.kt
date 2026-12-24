@@ -777,11 +777,22 @@ class MainActivity : AppCompatActivity(), CallStateRegistry.Listener {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        replayPendingIncomingCall()
+    }
+
     override fun onDestroy() {
         CallStateRegistry.removeListener(this)
         webView.removeJavascriptInterface(RAW_BRIDGE_NAME)
         webView.destroy()
         super.onDestroy()
+    }
+
+    private fun replayPendingIncomingCall() {
+        val pending = CallStateRegistry.getLatestPendingIncomingCall() ?: return
+        onIncomingCall(pending)
     }
 
     override fun onIncomingCall(info: TrackedCallInfo) {
@@ -883,6 +894,9 @@ class MainActivity : AppCompatActivity(), CallStateRegistry.Listener {
                     raw.requestRoleAsync(id, String(roleType || ''));
                   });
                 },
+                getPendingIncomingCall: function () {
+                  return parseSafe(raw.getPendingIncomingCallJson(), null);
+                },
                 openAppSettings: function () {
                   raw.openAppSettings();
                 },
@@ -895,6 +909,13 @@ class MainActivity : AppCompatActivity(), CallStateRegistry.Listener {
                   return function () { endedListeners.delete(handler); };
                 }
               };
+              try {
+                window.dispatchEvent(new Event('max-call-bridge-ready'));
+              } catch (e) {}
+              var queued = parseSafe(raw.getPendingIncomingCallJson(), null);
+              if (queued && window.__MAX_CALL_DISPATCH_INCOMING__) {
+                window.__MAX_CALL_DISPATCH_INCOMING__(queued);
+              }
             })();
         """.trimIndent()
         webView.evaluateJavascript(script, null)

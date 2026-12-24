@@ -45,6 +45,17 @@ import {
   type ProactivePushSubscriptionRecord,
   type StoredWebPushSubscription,
 } from './server/proactivePush.ts';
+import {
+  buildIncomingCallTwiml,
+  buildReplyTwiml,
+  buildUnconfiguredTwiml,
+  getTelephonyRelayConfig,
+  getTelephonyRelayStatus,
+  isGoodbyeUtterance,
+  isHandoffRequest,
+  telephonySessionStore,
+  verifyTwilioSignature,
+} from './server/telephonyRelay.ts';
 import { WorkExecutorEngine, type ExecutorAiRunner } from './server/executorEngine.ts';
 import {
   getMimeTypeForFormat,
@@ -6382,6 +6393,232 @@ export function createApp(appOptions?: {
           source: 'local',
         });
       }
+    },
+  );
+
+  const twilioFormParser = express.urlencoded({ extended: false, limit: '32kb' });
+
+  const extractStringParams = (body: unknown): Record<string, string> => {
+    if (!body || typeof body !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(body as Record<string, unknown>)) {
+      if (typeof v === 'string') out[k] = v;
+      else if (typeof v === 'number' || typeof v === 'boolean') out[k] = String(v);
+    }
+    return out;
+  };
+
+  const guardTwilioWebhook = (req: Request, res: Response): ReturnType<typeof getTelephonyRelayConfig> | null => {
+    const cfg = getTelephonyRelayConfig();
+    if (cfg.provider !== 'twilio' || !cfg.authToken || !cfg.webhookBaseUrl) {
+      res.status(503).type('text/xml').send(buildUnconfiguredTwiml());
+      return null;
+    }
+    const signature = req.get('X-Twilio-Signature');
+    const fullUrl = `${cfg.webhookBaseUrl}${req.originalUrl}`;
+    const valid = verifyTwilioSignature({
+      authToken: cfg.authToken,
+      signatureHeader: signature,
+      fullUrl,
+      postParams: extractStringParams(req.body),
+    });
+    if (!valid) {
+      res.status(403).type('text/xml').send(buildUnconfiguredTwiml('Forbidden: invalid telephony signature.'));
+      return null;
+    }
+    return cfg;
+  };
+
+  app.get('/api/telephony/status', (_req: Request, res: Response) => {
+    const relay = getTelephonyRelayStatus();
+    const brain = dualBrain.getStatus();
+    const primaryConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const backupConfigured = Boolean(brain.backup?.configured);
+    res.status(200).json({
+      relay,
+      ai: {
+        primaryConfigured,
+        backupConfigured,
+        activeBrain: brain.activeBrain,
+        available: primaryConfigured || backupConfigured,
+      },
+      activeRelayCalls: telephonySessionStore.getActiveCount(),
+      checkedAt: Date.now(),
+    });
+  });
+
+  app.post(
+    '/api/telephony/twilio/voice',
+    twilioFormParser,
+    (req: Request, res: Response) => {
+      const cfg = guardTwilioWebhook(req, res);
+      if (!cfg) return;
+      const params = extractStringParams(req.body);
+      const callSid = params.CallSid || '';
+      const from = params.From || 'Unknown Caller';
+      if (callSid) {
+        telephonySessionStore.startOrGet({
+          callSid,
+          from,
+          language: cfg.defaultLanguage,
+        });
+      }
+      const twiml = buildIncomingCallTwiml({
+        gatherActionUrl: `${cfg.webhookBaseUrl}/api/telephony/twilio/gather`,
+        ownerName: cfg.assistantOwnerName,
+        language: cfg.defaultLanguage,
+      });
+      res.status(200).type('text/xml').send(twiml);
+    },
+  );
+
+  app.post(
+    '/api/telephony/twilio/gather',
+    twilioFormParser,
+    async (req: Request, res: Response) => {
+      const cfg = guardTwilioWebhook(req, res);
+      if (!cfg) return;
+      const params = extractStringParams(req.body);
+      const callSid = params.CallSid || '';
+      const from = params.From || 'Unknown Caller';
+      const utterance = (params.SpeechResult || '').trim().slice(0, 600);
+      const gatherActionUrl = `${cfg.webhookBaseUrl}/api/telephony/twilio/gather`;
+
+      if (!utterance) {
+        res.status(200).type('text/xml').send(
+          buildReplyTwiml({
+            replyText: 'Sorry, I did not catch that. Please share a short message for my user.',
+            gatherActionUrl,
+            language: cfg.defaultLanguage,
+          }),
+        );
+        return;
+      }
+
+      if (callSid) {
+        telephonySessionStore.startOrGet({ callSid, from, language: cfg.defaultLanguage });
+        telephonySessionStore.appendTurn(callSid, 'caller', utterance);
+      }
+
+      if (isHandoffRequest(utterance)) {
+        if (cfg.userForwardingNumber) {
+          telephonySessionStore.delete(callSid);
+          res.status(200).type('text/xml').send(
+            buildReplyTwiml({
+              replyText: 'Connecting you directly now. Please hold.',
+              gatherActionUrl,
+              language: cfg.defaultLanguage,
+              handoffToNumber: cfg.userForwardingNumber,
+            }),
+          );
+          return;
+        }
+        res.status(200).type('text/xml').send(
+          buildReplyTwiml({
+            replyText: 'Direct call transfer is not configured right now. Please leave a brief message and I will pass it along.',
+            gatherActionUrl,
+            language: cfg.defaultLanguage,
+          }),
+        );
+        return;
+      }
+
+      if (isGoodbyeUtterance(utterance)) {
+        telephonySessionStore.delete(callSid);
+        res.status(200).type('text/xml').send(
+          buildReplyTwiml({
+            replyText: 'Thank you for calling. I have finished assisting on this call. Goodbye!',
+            gatherActionUrl,
+            language: cfg.defaultLanguage,
+            endAfterReply: true,
+          }),
+        );
+        return;
+      }
+
+      const historyText = callSid
+        ? telephonySessionStore
+            .getTurns(callSid)
+            .slice(-6)
+            .map((t) => `${t.speaker.toUpperCase()}: ${t.text}`)
+            .join('\n')
+        : `CALLER: ${utterance}`;
+
+      const systemInstruction = [
+        `You are MAX, an AI call assistant speaking over a real phone call on behalf of ${cfg.assistantOwnerName || 'your user'}.`,
+        'Be concise (1-2 short natural sentences suitable for spoken phone audio).',
+        'Never hide that you are an AI assistant, never promise actions you cannot execute, and never ask for passwords or sensitive card numbers.',
+        `Respond in ${cfg.defaultLanguage === 'tamil' ? 'Tamil' : cfg.defaultLanguage === 'tanglish' ? 'Tanglish' : 'English'}.`,
+      ].join(' ');
+
+      let replyText = 'Thanks for sharing that. I am MAX, an AI assistant. Is there anything else you would like me to pass along?';
+      try {
+        const aiRes = await dualBrain.execute<string>({
+          runPrimary: async () => {
+            const ai = getAiClient();
+            const { result: interaction, model } = await runWithModelFallback(
+              async (candidateModel) =>
+                ai.interactions.create(
+                  {
+                    model: candidateModel,
+                    system_instruction: systemInstruction,
+                    input: `${historyText}\n\nRespond naturally to the caller's latest message.`,
+                    store: false,
+                  },
+                  { maxRetries: 0, timeout: 10_000 },
+                ),
+            );
+            return { result: (interaction.output_text || '').trim(), model };
+          },
+          runBackup: async (config: BackupBrainConfig) => {
+            const completion = await generateBackupCompletion(
+              {
+                systemInstruction,
+                history: [],
+                currentMessage: `${historyText}\n\nRespond naturally to the caller's latest message.`,
+              },
+              { config },
+            );
+            return {
+              result: completion.text.trim(),
+              model: completion.model,
+              provider: completion.provider,
+              label: completion.label,
+            };
+          },
+        });
+        if (aiRes.result) {
+          replyText = aiRes.result.slice(0, 400);
+        }
+      } catch {
+        // Keep safe polite spoken fallback when AI backend is temporarily unavailable
+      }
+
+      if (callSid) {
+        telephonySessionStore.appendTurn(callSid, 'max', replyText);
+      }
+
+      res.status(200).type('text/xml').send(
+        buildReplyTwiml({
+          replyText,
+          gatherActionUrl,
+          language: cfg.defaultLanguage,
+        }),
+      );
+    },
+  );
+
+  app.post(
+    '/api/telephony/twilio/status',
+    twilioFormParser,
+    (req: Request, res: Response) => {
+      const cfg = guardTwilioWebhook(req, res);
+      if (!cfg) return;
+      const params = extractStringParams(req.body);
+      if (params.CallSid) {
+        telephonySessionStore.delete(params.CallSid);
+      }
+      res.status(204).end();
     },
   );
 

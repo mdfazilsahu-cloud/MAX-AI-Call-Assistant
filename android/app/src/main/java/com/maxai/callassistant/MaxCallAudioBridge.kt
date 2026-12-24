@@ -29,8 +29,9 @@ object MaxCallAudioBridge {
 
     fun getRestrictionReason(): String =
         "Android 10–15 blocks third-party apps from capturing raw cellular call audio " +
-            "or injecting TTS into the uplink stream without privileged system permissions " +
-            "or an external SIP / Twilio / LiveKit telephony relay."
+            "or injecting TTS directly into the uplink stream. For real two-way AI voice on " +
+            "SIM calls, configure the built-in Twilio Voice / SIP relay on your HTTPS backend " +
+            "and enable conditional call forwarding."
 
     /**
      * Safely restores normal call audio to the user's device speaker/earpiece

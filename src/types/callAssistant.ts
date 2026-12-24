@@ -113,6 +113,43 @@ export interface CallSummaryApiResponse {
   model?: string;
 }
 
+export interface TelephonyStatusResponse {
+  relay: {
+    configured: boolean;
+    provider: 'twilio' | 'none';
+    hasAccountSid: boolean;
+    hasAuthToken: boolean;
+    hasPhoneNumber: boolean;
+    hasWebhookBaseUrl: boolean;
+    hasUserForwardingNumber: boolean;
+    maskedPhoneNumber: string | null;
+    supportsBidirectionalAudio: boolean;
+    supportsHumanHandoff: boolean;
+    webhookUrls: {
+      incomingVoice: string;
+      speechGather: string;
+      callStatus: string;
+    } | null;
+    forwardingCodes: {
+      noAnswer: string;
+      busy: string;
+      unreachable: string;
+      cancelAll: string;
+    } | null;
+    requiredEnvVars: string[];
+    estimatedCostNote: string;
+    statusMessage: string;
+  };
+  ai: {
+    primaryConfigured: boolean;
+    backupConfigured: boolean;
+    activeBrain: string;
+    available: boolean;
+  };
+  activeRelayCalls: number;
+  checkedAt: number;
+}
+
 /**
  * Clean contract to be implemented by an Android native host (e.g., Kotlin
  * WebView JavascriptInterface or Capacitor plugin backed by CallScreeningService
@@ -129,6 +166,7 @@ export interface MaxNativeCallBridge {
   handoffToUser: (callId: string) => Promise<{ ok: boolean; error?: string }>;
   requestPermission?: (androidConstant: string) => Promise<NativePermissionStatus>;
   requestRole?: (roleType: 'dialer' | 'call_screening') => Promise<boolean>;
+  getPendingIncomingCall?: () => unknown;
   openAppSettings?: () => void;
   subscribeIncomingCall: (handler: (rawEvent: unknown) => void) => () => void;
   subscribeCallEnded?: (handler: (callId: string) => void) => () => void;

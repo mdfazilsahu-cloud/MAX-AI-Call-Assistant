@@ -103,6 +103,19 @@ class MaxCallAssistantJsBridge(
     }
 
     @JavascriptInterface
+    fun getPendingIncomingCallJson(): String {
+        val info = CallStateRegistry.getLatestPendingIncomingCall() ?: return "null"
+        return JSONObject().apply {
+            put("callId", info.callId)
+            info.callerName?.let { put("callerName", it) }
+            info.callerNumber?.let { put("callerNumber", it) }
+            put("source", info.source)
+            put("detectedAt", info.detectedAt)
+            put("hasAudioBridge", info.hasAudioBridge)
+        }.toString()
+    }
+
+    @JavascriptInterface
     fun openAppSettings() {
         AndroidRoleAndPermissionHelper.openAppSettings(context)
     }

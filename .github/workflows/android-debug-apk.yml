@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       max_app_url:
-        description: "Permanent deployed HTTPS URL of your MAX AI production server (do not use localhost or ais-pre/ais-dev preview links)"
+        description: "Permanent deployed HTTPS URL of your MAX AI production server (leave blank for built-in Debug Setup screen; never use localhost or ais-pre/ais-dev preview links)"
         required: false
         default: ""
         type: string
@@ -13,7 +13,7 @@ on:
       - "android/**"
       - ".github/workflows/android-debug-apk.yml"
 
-# Least-privilege permissions: read-only repository access, zero write or secret access
+# Least-privilege permissions: read-only repository access
 permissions:
   contents: read
 
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build-debug-apk:
-    name: Build MAX AI Debug APK (Cloud)
+    name: Build & Verify MAX AI APK (Cloud)
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -33,7 +33,7 @@ jobs:
 
       - name: Verify no API keys or secrets exist inside android/
         run: |
-          if grep -rnE "GEMINI_API_KEY|OPENAI_API_KEY|AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{20,}" android/ ; then
+          if grep -rnE "GEMINI_API_KEY|OPENAI_API_KEY|TWILIO_AUTH_TOKEN|AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{20,}" android/ ; then
             echo "::error::Potential API key or secret found under android/. Aborting build."
             exit 1
           fi
@@ -105,41 +105,123 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Assemble Debug APK
+      - name: Decode Optional Persistent Signing Keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KS_FILE="$RUNNER_TEMP/max-ai-signing.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            echo "keystore_path=$KS_FILE" >> "$GITHUB_OUTPUT"
+            echo "mode=persistent" >> "$GITHUB_OUTPUT"
+            echo "Persistent signing keystore loaded (future APK updates keep user data)."
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "mode=ephemeral_debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::Persistent keystore secrets not set. Gradle will sign with a temporary debug keystore. If an older MAX AI APK is already installed on your phone, uninstall it once before installing this APK (or configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub Secrets for seamless future updates)."
+          fi
+
+      - name: Assemble Debug APK (Reproducible Version Code)
         working-directory: android
         env:
           MAX_APP_URL: ${{ steps.url_check.outputs.max_app_url }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
         run: |
+          SAFE_VC=$(( VERSION_CODE < 2 ? 2 : VERSION_CODE ))
+          SAFE_VN="1.1.${VERSION_CODE}"
+          echo "Building versionCode=$SAFE_VC versionName=$SAFE_VN"
           if [ -n "$MAX_APP_URL" ]; then
-            gradle --no-daemon --stacktrace assembleDebug -PMAX_APP_URL="$MAX_APP_URL"
+            gradle --no-daemon --stacktrace assembleDebug \
+              -PMAX_APP_URL="$MAX_APP_URL" \
+              -PVERSION_CODE="$SAFE_VC" \
+              -PVERSION_NAME="$SAFE_VN"
           else
-            gradle --no-daemon --stacktrace assembleDebug
+            gradle --no-daemon --stacktrace assembleDebug \
+              -PVERSION_CODE="$SAFE_VC" \
+              -PVERSION_NAME="$SAFE_VN"
           fi
 
-      - name: Verify APK output & checksum
-        id: apk_info
+      - name: Validate APK Integrity, Signature, Package ID & SDK Compatibility
+        id: apk_verify
         run: |
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::Expected debug APK was not produced at $APK_PATH"
             exit 1
           fi
+
+          BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/35.0.0"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT2="$BUILD_TOOLS_DIR/aapt2"
+
+          echo "=== Verifying APK Signature (apksigner) ==="
+          SIGNER_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
+          echo "$SIGNER_OUT"
+          CERT_SHA256="$(printf '%s\n' "$SIGNER_OUT" | grep -m1 'SHA-256 digest:' | awk '{print $NF}')"
+
+          echo "=== Inspecting APK Manifest & SDK Badging (aapt2) ==="
+          BADGING="$("$AAPT2" dump badging "$APK_PATH")"
+          printf '%s\n' "$BADGING" | head -n 15
+
+          PKG_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n1)"
+          PKG_VC="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n1)"
+          PKG_VN="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n1)"
+          MIN_SDK="$(printf '%s\n' "$BADGING" | sed -n "s/^sdkVersion:'\([^']*\)'.*/\1/p" | head -n1)"
+          TARGET_SDK="$(printf '%s\n' "$BADGING" | sed -n "s/^targetSdkVersion:'\([^']*\)'.*/\1/p" | head -n1)"
+          ABIS="$(printf '%s\n' "$BADGING" | sed -n "s/^native-code: \(.*\)/\1/p" | head -n1)"
+          ABIS="${ABIS:-universal (pure Kotlin/Java — works on arm64-v8a, armeabi-v7a, x86_64)}"
+
+          if [ "$PKG_NAME" != "com.maxai.callassistant" ]; then
+            echo "::error::Unexpected package ID: $PKG_NAME (expected com.maxai.callassistant)"
+            exit 1
+          fi
+          if [ "$MIN_SDK" != "26" ] || [ "$TARGET_SDK" != "35" ]; then
+            echo "::error::Unexpected SDK versions: minSdk=$MIN_SDK targetSdk=$TARGET_SDK (expected 26 / 35)"
+            exit 1
+          fi
+
           SIZE_BYTES=$(wc -c < "$APK_PATH")
-          SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
-          echo "APK built successfully: $APK_PATH ($SIZE_BYTES bytes)"
-          echo "SHA-256: $SHA256"
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", $SIZE_BYTES / 1048576 }")
+          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+
           TARGET_LABEL="${{ steps.url_check.outputs.max_app_url }}"
           if [ -z "$TARGET_LABEL" ]; then
             TARGET_LABEL="(not set — opens built-in Debug Server Setup screen)"
           fi
+
+          echo "=== Verifying APK Zip Structure ==="
+          unzip -t "$APK_PATH" >/dev/null
+          echo "APK ZIP archive integrity OK."
+
           {
-            echo "### MAX AI Call Assistant Debug APK"
+            echo "### MAX AI Call Assistant Debug APK (Verified)"
             echo "- **File:** \`app-debug.apk\`"
-            echo "- **Size:** $SIZE_BYTES bytes"
-            echo "- **SHA-256:** \`$SHA256\`"
+            echo "- **Package ID:** \`$PKG_NAME\`"
+            echo "- **Version:** \`$PKG_VN\` (\`versionCode=$PKG_VC\`)"
+            echo "- **SDK Support:** Android 8.0+ (\`minSdk=$MIN_SDK\`, \`targetSdk=$TARGET_SDK\`)"
+            echo "- **Architectures:** $ABIS"
+            echo "- **Size:** $SIZE_MB MB ($SIZE_BYTES bytes)"
+            echo "- **APK SHA-256:** \`$APK_SHA256\`"
+            echo "- **Signing Mode:** \`${{ steps.keystore.outputs.mode }}\`"
+            echo "- **Signing Cert SHA-256:** \`${CERT_SHA256:-unknown}\`"
             echo "- **Target URL:** \`$TARGET_LABEL\`"
-            echo "- **Note:** Real cellular call-audio capture/TTS injection is restricted on Android 10–15 without a carrier/SIP relay. Test on a physical phone after granting permissions."
+            if [ "${{ steps.keystore.outputs.mode }}" != "persistent" ]; then
+              echo "- **Install Tip:** If Android shows **App not installed** over an earlier APK, uninstall the previous MAX AI APK once (different ephemeral debug key). Set persistent keystore GitHub Secrets to keep data across future updates."
+            fi
+            echo "- **SIM Call Audio Note:** Direct third-party cellular audio capture is restricted on Android 10–15. Configure the built-in Twilio Voice / SIP relay on your deployed HTTPS backend for real two-way AI voice on forwarded SIM calls."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/max-ai-signing.keystore"
 
       - name: Upload Debug APK Artifact for Mobile Download
         uses: actions/upload-artifact@v4

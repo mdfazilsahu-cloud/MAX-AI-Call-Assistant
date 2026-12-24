@@ -1,6 +1,7 @@
 import type {
   CallConversationTurn,
   CallSummaryApiResponse,
+  TelephonyStatusResponse,
 } from '../types/callAssistant';
 import type { LanguageMode } from '../types/robot';
 
@@ -52,5 +53,28 @@ export async function requestCallSummary(params: {
       : [],
     source: data.source || 'local',
     ...(data.model ? { model: data.model } : {}),
+  };
+}
+
+/**
+ * Reads honest server-side status for the optional Twilio Voice / SIP relay
+ * and AI brain availability. Never returns or exposes API keys or secrets.
+ */
+export async function fetchTelephonyStatus(): Promise<TelephonyStatusResponse> {
+  const res = await fetch('/api/telephony/status', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<TelephonyStatusResponse> & {
+    error?: string;
+  };
+  if (!res.ok || !data.relay || !data.ai) {
+    throw new Error(data.error || `Failed to load telephony status (HTTP ${res.status}).`);
+  }
+  return {
+    relay: data.relay,
+    ai: data.ai,
+    activeRelayCalls: typeof data.activeRelayCalls === 'number' ? data.activeRelayCalls : 0,
+    checkedAt: typeof data.checkedAt === 'number' ? data.checkedAt : Date.now(),
   };
 }

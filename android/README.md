@@ -1,44 +1,42 @@
 # MAX AI – Android Native Call Assistant Host (`android/`)
 
-This Kotlin Android host wraps the deployed MAX AI HTTPS web application inside a hardened `WebView`, connects `window.MAXCallAssistantBridge`, and implements official Android Telecom APIs (`CallScreeningService`, `InCallService`, and `RoleManager`).
+This Kotlin Android host wraps your deployed MAX AI HTTPS web app inside a hardened `WebView`, connects `window.MAXCallAssistantBridge`, and implements official Android Telecom APIs (`CallScreeningService`, `InCallService` with foreground `phoneCall` notifications, and `RoleManager`).
+
+## Fixing "App not installed" on Android
+
+If installing a newer GitHub Actions `app-debug.apk` shows **"App not installed"**:
+- **Root cause:** Without a persistent signing keystore configured in GitHub Secrets, each GitHub Actions run generates a **brand-new ephemeral debug signing key**. Android blocks installing `com.maxai.callassistant` signed by a different certificate over an already-installed copy (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
+- **One-time fix:** Back up any custom greeting or notes you want to keep, **uninstall** the older MAX AI Call Assistant APK once from your phone, then install the new APK.
+- **Permanent fix (keeps user data across all future updates):** Add these 4 **GitHub Repository Secrets** (Settings → Secrets and variables → Actions → Secrets):
+  - `ANDROID_KEYSTORE_BASE64` (base64-encoded `.jks`/`.keystore` file)
+  - `ANDROID_KEYSTORE_PASSWORD`
+  - `ANDROID_KEY_ALIAS`
+  - `ANDROID_KEY_PASSWORD`
+  Once set, every future cloud build uses the **exact same signing certificate** and advances `versionCode` automatically so updates install smoothly in place.
 
 ## Mobile-Only Cloud Build (No Laptop Required)
 
-You can build and download the debug APK **entirely from your Android phone** using the included GitHub Actions workflow (`.github/workflows/android-debug-apk.yml`).
+1. Sync this project to GitHub and verify `android/` and `.github/workflows/android-debug-apk.yml` are present.
+2. Open your repo in **Chrome** (or the GitHub app) → **Actions** tab → **Build Android Debug APK** → **Run workflow**.
+   - Paste your **permanent deployed `https://` MAX AI production URL** into `max_app_url` (or save it once as GitHub Actions Variable `MAX_APP_URL`).
+   - Do **not** use `localhost` or temporary Google AI Studio preview URLs (`ais-dev-*` / `ais-pre-*`) — they return `net::ERR_HTTP_RESPONSE_CODE_FAILURE` inside standalone Android WebViews and are blocked automatically.
+   - If left blank for a debug build, the app opens the built-in **Production HTTPS URL (Debug Setup)** screen so you can enter the URL on your phone.
+3. Wait **3–6 minutes** for a green checkmark, open the run summary to inspect the automated **`apksigner` / `aapt2` verification report** (package ID `com.maxai.callassistant`, `minSdk=26`, `targetSdk=35`, signing certificate SHA-256, and APK size).
+4. Scroll to **Artifacts** → download **`MAX-AI-Call-Assistant-debug-apk`** → extract `app-debug.apk` in your phone's **Files** app → install it.
+5. Open the app → **Call Assistant → Android Integration**, grant `ROLE_CALL_SCREENING` and/or `ROLE_DIALER` plus runtime permissions, and keep **Permission Mode** enabled.
 
-### Step 1: Sync this project to GitHub
-1. In Google AI Studio, open the **GitHub** option (push/sync your project to a GitHub repository).
-2. Confirm that both `android/` and `.github/workflows/android-debug-apk.yml` appear in your GitHub repository.
+## Real Two-Way AI Voice on Normal SIM Calls (Twilio Voice / SIP Relay)
 
-### Step 2: Run the Cloud Build on Your Phone
-1. Open your GitHub repository in **Chrome on Android** (or the **GitHub** Android app).
-2. Tap the **Actions** tab.
-3. Select **Build Android Debug APK**.
-4. Tap **Run workflow**.
-   - Paste your **permanent deployed `https://` MAX AI production URL** into `max_app_url` (or save it once under GitHub **Settings → Secrets and variables → Actions → Variables** as `MAX_APP_URL`).
-   - Do **not** use `localhost` or temporary Google AI Studio preview links (`ais-dev-*` / `ais-pre-*`)—they return `net::ERR_HTTP_RESPONSE_CODE_FAILURE` inside standalone Android WebViews and are blocked automatically.
-   - If left blank for a debug build, the app opens a built-in **Production HTTPS URL (Debug Setup)** screen so you can paste the URL directly on your phone.
-5. Wait roughly **3–6 minutes** until the workflow shows a green checkmark (`Success`).
+Android 10–15 strictly blocks third-party apps from capturing raw cellular downlink audio or injecting TTS directly into the cellular uplink stream. This project includes a **real, HMAC-verified Twilio Programmable Voice webhook relay** (`server/telephonyRelay.ts`):
+1. Deploy MAX AI to a permanent HTTPS server (Cloud Run or similar).
+2. Create a Twilio account and buy a voice-capable phone number.
+3. Configure the Twilio server environment variables listed in `.env.example` (provider name, Account SID, Auth Token, E.164 phone number, permanent `https://` webhook base URL, and optional owner forwarding number) on your backend — never inside `android/`.
+4. In **MAX AI → Call Assistant → Cloud Voice / SIP**, copy the displayed webhook URLs into your Twilio phone number's Voice configuration (HTTP POST).
+5. Optionally dial your carrier's conditional forwarding code (shown in the app, e.g. `*61*<number>#` for unanswered calls; `##002#` cancels all forwarding).
 
-> **Note:** Release builds strictly require `-PMAX_APP_URL="https://your-production-domain"` and refuse empty, `localhost`, or temporary preview URLs. The APK is **not** built yet until the GitHub Actions workflow succeeds with a green checkmark.
+**Privacy:** Zero `<Record>` tags are emitted, AI disclosure is spoken on the first greeting, and `X-Twilio-Signature` HMAC verification rejects unauthorized requests.
 
-### Step 3: Download & Install the APK on Your Android Phone
-1. Tap the completed workflow run → scroll to **Artifacts**.
-2. Tap **`MAX-AI-Call-Assistant-debug-apk`** to download the ZIP file to your phone (GitHub requires you to be signed in).
-3. Open your phone's **Files** app → **Downloads** → tap the downloaded `.zip` file → **Extract** to get **`app-debug.apk`**.
-4. Tap **`app-debug.apk`**.
-   - If Android asks, tap **Settings** → turn on **Allow from this source** for your Files app, then go back and tap **Install**.
-5. *(Security Tip)* You may see a Google Play Protect prompt because this is a personal debug APK not downloaded from the Play Store — verify the SHA-256 checksum printed in the GitHub Actions run summary if desired.
-
-### Step 4: Configure Permissions & Roles Inside the App
-1. Open **MAX AI Call Assistant** on your phone.
-2. Go to **Calls → Android Integration**.
-3. Tap **Request Call Screening Role** (`ROLE_CALL_SCREENING`) and/or **Request Default Dialer Role** (`ROLE_DIALER`).
-4. Grant the runtime permissions (`READ_PHONE_STATE`, `READ_CALL_LOG`, `ANSWER_PHONE_CALLS`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`).
-5. Enable **MAX Call Assistant** (Permission Mode stays locked ON by default).
-6. Call your phone from another number to test the **Allow MAX to Answer** / **Decline** permission screen.
-
----
+**Estimated External Costs:** Twilio phone number (~$1–$2+/month depending on country), per-minute voice charges (~$0.0085–$0.04+/min depending on region), any carrier call-forwarding fees, and your HTTPS host + Gemini API usage.
 
 ## Verified Toolchain Compatibility
 | Component | Version |
@@ -47,16 +45,11 @@ You can build and download the debug APK **entirely from your Android phone** us
 | Gradle | **8.10.2** |
 | Android Gradle Plugin (AGP) | **8.7.3** |
 | Kotlin Android Plugin | **2.0.21** |
+| `applicationId` | `com.maxai.callassistant` |
 | `compileSdk` / `targetSdk` | **35** (Android 15) |
 | `minSdk` | **26** (Android 8.0) |
+| Architectures | Universal (pure Kotlin/Java; no native `.so` restrictions) |
 
-## Security & Privacy Guarantees
-- The cloud workflow uses **read-only permissions** (`permissions: contents: read`) and **never accesses or exposes any API keys** (Gemini/OpenAI keys, `.env` files, etc.).
-- All AI calls stay safely on your deployed HTTPS backend server.
-- An automated security check inside the workflow fails the build if any potential API key is detected under `android/`.
-- Zero secret call recording is implemented, and `MAX_APP_URL` is strictly validated to require `https://`.
-
-## Honest Android Limitations
-- **Third-Party Cellular Call Audio Restriction (Android 10–15):** Standard third-party apps (even holding `ROLE_DIALER`) are **not** granted privileged `CAPTURE_AUDIO_OUTPUT` or `MODIFY_PHONE_STATE`. Android blocks capturing raw downlink caller audio into speech recognition and blocks injecting TTS directly into the cellular uplink stream.
-- `MaxCallAudioBridge.isRealCallAudioSupported()` intentionally returns `false` until a carrier/SIP/Twilio/LiveKit telephony relay (or system-signed OEM dialer) is connected and verified on a physical Android phone.
-- Do **not** assume cellular call answering or call-audio AI conversation works until verified on a compatible physical Android device.
+## Honest Limitations
+- Direct on-device SIM call-audio capture/injection remains disabled (`MaxCallAudioBridge.isRealCallAudioSupported() == false`) because Android 10–15 prohibits third-party apps from accessing raw call audio.
+- Do **not** assume background incoming call detection, APK installation, or Twilio voice forwarding works end-to-end until physically verified on an Android phone with a real call.

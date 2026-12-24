@@ -1,3 +1,4 @@
+import java.io.File
 import java.net.URI
 
 plugins {
@@ -14,6 +15,45 @@ val rawMaxAppUrl: String = (
         ?: System.getenv("MAX_APP_URL")
         ?: ""
     ).trim()
+
+val ciVersionCode: Int = (
+    (project.findProperty("VERSION_CODE") as String?)
+        ?: System.getenv("VERSION_CODE")
+        ?: "2"
+    ).trim().toIntOrNull()?.takeIf { it >= 1 } ?: 2
+
+val ciVersionName: String = (
+    (project.findProperty("VERSION_NAME") as String?)
+        ?: System.getenv("VERSION_NAME")
+        ?: "1.1.0"
+    ).trim().ifEmpty { "1.1.0" }
+
+val keystorePath: String = (
+    (project.findProperty("ANDROID_KEYSTORE_PATH") as String?)
+        ?: System.getenv("ANDROID_KEYSTORE_PATH")
+        ?: ""
+    ).trim()
+val keystorePassword: String = (
+    (project.findProperty("ANDROID_KEYSTORE_PASSWORD") as String?)
+        ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        ?: ""
+    )
+val keyAliasValue: String = (
+    (project.findProperty("ANDROID_KEY_ALIAS") as String?)
+        ?: System.getenv("ANDROID_KEY_ALIAS")
+        ?: ""
+    )
+val keyPasswordValue: String = (
+    (project.findProperty("ANDROID_KEY_PASSWORD") as String?)
+        ?: System.getenv("ANDROID_KEY_PASSWORD")
+        ?: ""
+    )
+val hasPersistentKeystore: Boolean =
+    keystorePath.isNotEmpty() &&
+        File(keystorePath).exists() &&
+        keystorePassword.isNotEmpty() &&
+        keyAliasValue.isNotEmpty() &&
+        keyPasswordValue.isNotEmpty()
 
 fun validateProductionUrl(candidate: String, requireNonEmpty: Boolean) {
     if (candidate.isEmpty()) {
@@ -54,6 +94,12 @@ fun validateProductionUrl(candidate: String, requireNonEmpty: Boolean) {
 
 validateProductionUrl(rawMaxAppUrl, requireNonEmpty = isReleaseBuild)
 
+if (isReleaseBuild && !hasPersistentKeystore) {
+    throw GradleException(
+        "Release builds require persistent signing credentials (ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+    )
+}
+
 android {
     namespace = "com.maxai.callassistant"
     compileSdk = 35
@@ -62,10 +108,24 @@ android {
         applicationId = "com.maxai.callassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
 
         buildConfigField("String", "MAX_APP_URL", "\"$rawMaxAppUrl\"")
+    }
+
+    signingConfigs {
+        if (hasPersistentKeystore) {
+            create("persistent") {
+                storeFile = File(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildFeatures {
@@ -75,9 +135,15 @@ android {
     buildTypes {
         debug {
             isDebuggable = true
+            if (hasPersistentKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         release {
             isMinifyEnabled = true
+            if (hasPersistentKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

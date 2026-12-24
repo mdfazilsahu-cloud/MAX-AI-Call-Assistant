@@ -4582,6 +4582,156 @@ test('CallActionGuard prevents duplicate answer/decline requests and Android bri
   assert.equal(answerPerm?.status, 'denied');
 });
 
+test('Twilio Voice / SIP relay enforces HMAC verification, XML escaping, AI disclosure, zero recording, and valid HTTPS URLs', async () => {
+  const crypto = await import('crypto');
+  const {
+    buildIncomingCallTwiml,
+    buildReplyTwiml,
+    getTelephonyRelayStatus,
+    isGoodbyeUtterance,
+    isHandoffRequest,
+    isValidPublicHttpsBaseUrl,
+    telephonySessionStore,
+    verifyTwilioSignature,
+  } = await import('../server/telephonyRelay');
+
+  // Strict public HTTPS URL validation (blocks preview & localhost)
+  assert.equal(isValidPublicHttpsBaseUrl('https://max-prod.example.com'), true);
+  assert.equal(isValidPublicHttpsBaseUrl('http://max-prod.example.com'), false);
+  assert.equal(isValidPublicHttpsBaseUrl('https://localhost:3000'), false);
+  assert.equal(isValidPublicHttpsBaseUrl('https://127.0.0.1:8080'), false);
+  assert.equal(
+    isValidPublicHttpsBaseUrl('https://ais-pre-aqa2l2d6wrpo36b43z7mtw-285465128119.asia-northeast1.run.app'),
+    false,
+  );
+  assert.equal(
+    isValidPublicHttpsBaseUrl('https://ais-dev-aqa2l2d6wrpo36b43z7mtw-285465128119.asia-northeast1.run.app'),
+    false,
+  );
+
+  // Incoming TwiML always discloses AI and never records
+  const incomingTwiml = buildIncomingCallTwiml({
+    gatherActionUrl: 'https://max-prod.example.com/api/telephony/twilio/gather?x=1&y=2',
+    ownerName: 'Fazil',
+    language: 'english',
+    customIntro: 'Leave a note <please>!',
+  });
+  assert.match(incomingTwiml, /AI assistant/i);
+  assert.ok(!incomingTwiml.includes('<Record'), 'TwiML must never include <Record>');
+  assert.ok(incomingTwiml.includes('&amp;y=2'), 'Query string must be XML escaped');
+  assert.ok(incomingTwiml.includes('&lt;please&gt;'), 'Custom greeting must be XML escaped');
+
+  // Reply TwiML supports safe human handoff with <Dial>
+  const handoffTwiml = buildReplyTwiml({
+    replyText: 'Connecting you now.',
+    gatherActionUrl: 'https://max-prod.example.com/api/telephony/twilio/gather',
+    language: 'english',
+    handoffToNumber: '+919876543210',
+  });
+  assert.match(handoffTwiml, /<Dial timeout="25">\+919876543210<\/Dial>/);
+  assert.equal(isHandoffRequest('Please connect me to a human'), true);
+  assert.equal(isGoodbyeUtterance('Thanks, bye!'), true);
+
+  // Real HMAC-SHA1 Twilio signature verification
+  const authToken = 'test-auth-token-unit';
+  const fullUrl = 'https://max-prod.example.com/api/telephony/twilio/voice';
+  const postParams = { CallSid: 'CA123', From: '+919876543210' };
+  const sigPayload = `${fullUrl}CallSidCA123From+919876543210`;
+  const goodSig = crypto.createHmac('sha1', authToken).update(sigPayload, 'utf8').digest('base64');
+  assert.equal(
+    verifyTwilioSignature({ authToken, signatureHeader: goodSig, fullUrl, postParams }),
+    true,
+  );
+  assert.equal(
+    verifyTwilioSignature({ authToken, signatureHeader: 'forged==', fullUrl, postParams }),
+    false,
+  );
+
+  // Unconfigured status honestly reports bidirectional audio unavailable
+  const emptyStatus = getTelephonyRelayStatus({});
+  assert.equal(emptyStatus.configured, false);
+  assert.equal(emptyStatus.supportsBidirectionalAudio, false);
+  assert.equal(emptyStatus.webhookUrls, null);
+
+  // Status & webhook routes fail closed when unconfigured / unsigned
+  const { createApp } = await import('../server');
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const prevSid = process.env.TWILIO_ACCOUNT_SID;
+  const prevTok = process.env.TWILIO_AUTH_TOKEN;
+  const prevNum = process.env.TWILIO_PHONE_NUMBER;
+  const prevBase = process.env.TELEPHONY_WEBHOOK_BASE_URL;
+  const prevProv = process.env.TELEPHONY_PROVIDER;
+  try {
+    delete process.env.TELEPHONY_PROVIDER;
+    delete process.env.TWILIO_ACCOUNT_SID;
+    delete process.env.TWILIO_AUTH_TOKEN;
+    delete process.env.TWILIO_PHONE_NUMBER;
+    delete process.env.TELEPHONY_WEBHOOK_BASE_URL;
+
+    const statusRes = await fetch(`${baseUrl}/api/telephony/status`);
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as { relay: { configured: boolean } };
+    assert.equal(statusJson.relay.configured, false);
+
+    const uncfgRes = await fetch(`${baseUrl}/api/telephony/twilio/voice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'CallSid=CA999',
+    });
+    assert.equal(uncfgRes.status, 503);
+
+    // When configured, invalid signature must return 403
+    process.env.TELEPHONY_PROVIDER = 'twilio';
+    process.env.TWILIO_ACCOUNT_SID = 'AC00000000000000000000000000000000';
+    process.env.TWILIO_AUTH_TOKEN = authToken;
+    process.env.TWILIO_PHONE_NUMBER = '+15551234567';
+    process.env.TELEPHONY_WEBHOOK_BASE_URL = 'https://max-prod.example.com';
+
+    const forgedRes = await fetch(`${baseUrl}/api/telephony/twilio/voice`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Twilio-Signature': 'bad-signature',
+      },
+      body: 'CallSid=CA123&From=%2B919876543210',
+    });
+    assert.equal(forgedRes.status, 403);
+
+    // Valid signature returns 200 TwiML with AI disclosure and zero <Record>
+    const signedRes = await fetch(`${baseUrl}/api/telephony/twilio/voice`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Twilio-Signature': goodSig,
+      },
+      body: 'CallSid=CA123&From=%2B919876543210',
+    });
+    assert.equal(signedRes.status, 200);
+    const bodyXml = await signedRes.text();
+    assert.match(bodyXml, /AI assistant/i);
+    assert.ok(!bodyXml.includes('<Record'));
+    telephonySessionStore.delete('CA123');
+  } finally {
+    if (prevProv === undefined) delete process.env.TELEPHONY_PROVIDER;
+    else process.env.TELEPHONY_PROVIDER = prevProv;
+    if (prevSid === undefined) delete process.env.TWILIO_ACCOUNT_SID;
+    else process.env.TWILIO_ACCOUNT_SID = prevSid;
+    if (prevTok === undefined) delete process.env.TWILIO_AUTH_TOKEN;
+    else process.env.TWILIO_AUTH_TOKEN = prevTok;
+    if (prevNum === undefined) delete process.env.TWILIO_PHONE_NUMBER;
+    else process.env.TWILIO_PHONE_NUMBER = prevNum;
+    if (prevBase === undefined) delete process.env.TELEPHONY_WEBHOOK_BASE_URL;
+    else process.env.TELEPHONY_WEBHOOK_BASE_URL = prevBase;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 async function run() {
   let passed = 0;
   for (const t of tests) {

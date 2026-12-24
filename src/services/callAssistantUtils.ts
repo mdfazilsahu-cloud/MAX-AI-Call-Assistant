@@ -49,14 +49,14 @@ export const NATIVE_INTEGRATION_REQUIREMENTS: NativeRequirementSpec[] = [
     id: 'screening-service',
     component: 'CallScreeningService (android/ MaxCallScreeningService.kt)',
     layer: 'Android Native Service',
-    purpose: 'Scaffolded Kotlin service for incoming cellular call detection. Must be built and verified on a physical Android phone.',
+    purpose: 'Detects incoming SIM calls with high-priority background alerts. Rebuild APK in GitHub Actions and verify on a physical Android phone.',
     implemented: false,
   },
   {
     id: 'in-call-service',
     component: 'InCallService (android/ MaxInCallService.kt)',
     layer: 'Android Native Service',
-    purpose: 'Scaffolded Kotlin service for permission-gated answer/decline/end and takeover. Must be built and verified on a physical Android phone.',
+    purpose: 'Tracks incoming calls with foreground phoneCall notification and permission-gated answer/decline/handoff. Rebuild and test on a physical Android phone.',
     implemented: false,
   },
   {
@@ -68,10 +68,10 @@ export const NATIVE_INTEGRATION_REQUIREMENTS: NativeRequirementSpec[] = [
   },
   {
     id: 'telephony-relay',
-    component: 'Real-Time Telephony Audio Relay (e.g., Twilio Media Streams / SIP / LiveKit)',
+    component: 'Twilio Voice / SIP Webhook Relay (server/telephonyRelay.ts)',
     layer: 'Backend Relay',
-    purpose: 'Required for bidirectional cellular AI call audio because Android blocks third-party raw call-audio capture.',
-    implemented: false,
+    purpose: 'Server-side HMAC-verified TwiML relay for real bidirectional AI voice on forwarded SIM calls. Requires Twilio credentials & permanent HTTPS host to activate.',
+    implemented: true,
   },
 ];
 

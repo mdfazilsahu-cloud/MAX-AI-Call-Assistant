@@ -414,6 +414,7 @@ export default function App() {
   const [lostFoundOpen, setLostFoundOpen] = useState(false);
   const [arCompanionOpen, setArCompanionOpen] = useState(false);
   const [callAssistantOpen, setCallAssistantOpen] = useState(false);
+  const [bridgeRefreshTick, setBridgeRefreshTick] = useState(0);
   const [callAssistantSettings, setCallAssistantSettings] = useState<CallAssistantSettings>(() =>
     loadCallAssistantSettings(),
   );
@@ -2620,26 +2621,63 @@ export default function App() {
   // Subscribe only to real Android native call bridge events (no fake call simulation)
   const callBridgeCapabilities = useMemo(
     () => detectCallBridgeCapabilities(getNativeCallBridge()),
-    [callAssistantOpen],
+    [callAssistantOpen, bridgeRefreshTick],
   );
 
   useEffect(() => {
-    const bridge = getNativeCallBridge();
-    if (!bridge) return;
-    const unsubIncoming = bridge.subscribeIncomingCall((rawEvent) => {
-      if (!callAssistantSettingsRef.current.enabled) return;
-      const sanitized = sanitizeIncomingCallEvent(rawEvent);
-      if (!sanitized) return;
-      setPendingIncomingCall(sanitized);
-    });
-    const unsubEnded = bridge.subscribeCallEnded?.((callId) => {
-      callActionGuardRef.current.release(callId);
-      setPendingIncomingCall((curr) => (curr?.callId === callId ? null : curr));
-      setActiveNativeCall((curr) => (curr?.callId === callId ? null : curr));
-    });
+    const refresh = () => setBridgeRefreshTick((t) => t + 1);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('max-call-bridge-ready', refresh);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      unsubIncoming();
-      unsubEnded?.();
+      window.removeEventListener('max-call-bridge-ready', refresh);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+
+    const attach = () => {
+      cleanup?.();
+      cleanup = undefined;
+      const bridge = getNativeCallBridge();
+      if (!bridge) return;
+
+      const handleIncoming = (rawEvent: unknown) => {
+        if (!callAssistantSettingsRef.current.enabled) return;
+        const sanitized = sanitizeIncomingCallEvent(rawEvent);
+        if (!sanitized) return;
+        setPendingIncomingCall(sanitized);
+      };
+
+      const unsubIncoming = bridge.subscribeIncomingCall(handleIncoming);
+      const unsubEnded = bridge.subscribeCallEnded?.((callId) => {
+        callActionGuardRef.current.release(callId);
+        setPendingIncomingCall((curr) => (curr?.callId === callId ? null : curr));
+        setActiveNativeCall((curr) => (curr?.callId === callId ? null : curr));
+      });
+
+      const pendingRaw = bridge.getPendingIncomingCall?.();
+      if (pendingRaw) {
+        handleIncoming(pendingRaw);
+      }
+
+      cleanup = () => {
+        unsubIncoming();
+        unsubEnded?.();
+      };
+    };
+
+    attach();
+    window.addEventListener('max-call-bridge-ready', attach);
+    return () => {
+      window.removeEventListener('max-call-bridge-ready', attach);
+      cleanup?.();
     };
   }, []);
 
@@ -5049,6 +5087,7 @@ export default function App() {
           }
         }}
         onCloseNativeSession={() => setActiveNativeCall(null)}
+        onRefreshCapabilities={() => setBridgeRefreshTick((t) => t + 1)}
         onClose={() => setCallAssistantOpen(false)}
       />
 

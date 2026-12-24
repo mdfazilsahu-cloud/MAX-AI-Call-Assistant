@@ -1,16 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Cpu,
   Lock,
   Mic,
   PhoneCall,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Trash2,
+  Wifi,
   X,
 } from 'lucide-react';
+import { fetchTelephonyStatus } from '../services/callAssistantApi';
 import {
   NATIVE_INTEGRATION_REQUIREMENTS,
   buildDefaultIntroScript,
@@ -24,11 +28,12 @@ import type {
   CallBridgeCapabilities,
   CallSummaryRecord,
   IncomingCallEvent,
+  TelephonyStatusResponse,
 } from '../types/callAssistant';
 import type { LanguageMode, PersonalityMode } from '../types/robot';
 import { CallAssistantSessionPanel } from './CallAssistantSessionPanel';
 
-type CallAssistantTab = 'settings' | 'android' | 'voice_test' | 'summaries';
+type CallAssistantTab = 'settings' | 'android' | 'relay' | 'voice_test' | 'summaries';
 
 interface CallAssistantWorkspaceProps {
   open: boolean;
@@ -51,6 +56,7 @@ interface CallAssistantWorkspaceProps {
   onHandoffNativeCall: () => Promise<void>;
   onEndNativeCall: () => Promise<void>;
   onCloseNativeSession: () => void;
+  onRefreshCapabilities?: () => void;
   onClose: () => void;
 }
 
@@ -90,10 +96,49 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
   onHandoffNativeCall,
   onEndNativeCall,
   onCloseNativeSession,
+  onRefreshCapabilities,
   onClose,
 }) => {
   const [tab, setTab] = useState<CallAssistantTab>('settings');
   const [localVoiceTestActive, setLocalVoiceTestActive] = useState(false);
+  const [telephonyStatus, setTelephonyStatus] = useState<TelephonyStatusResponse | null>(null);
+  const [telephonyLoading, setTelephonyLoading] = useState(false);
+  const [telephonyError, setTelephonyError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const loadStatus = useCallback(async () => {
+    setTelephonyLoading(true);
+    setTelephonyError(null);
+    try {
+      const next = await fetchTelephonyStatus();
+      setTelephonyStatus(next);
+    } catch (err) {
+      setTelephonyError(err instanceof Error ? err.message : 'Unable to check server status.');
+    } finally {
+      setTelephonyLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadStatus();
+  }, [open, loadStatus]);
+
+  const handleCopy = (key: string, value: string) => {
+    if (!navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(value).then(() => {
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((curr) => (curr === key ? null : curr));
+      }, 1600);
+    });
+  };
+
+  const grantedPermCount = useMemo(
+    () => bridgeCapabilities.permissions.filter((p) => p.status === 'granted').length,
+    [bridgeCapabilities.permissions],
+  );
+  const totalPermCount = bridgeCapabilities.permissions.length;
 
   const previewLang: Exclude<LanguageMode, 'auto'> =
     settings.languageMode === 'auto' ? 'english' : settings.languageMode;
@@ -157,6 +202,7 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
           [
             { id: 'settings', label: 'Settings & Privacy' },
             { id: 'android', label: 'Android Integration' },
+            { id: 'relay', label: 'Cloud Voice / SIP' },
             { id: 'voice_test', label: 'Voice & Disclosure Test' },
             { id: 'summaries', label: `Summaries (${summaries.length})` },
           ] as Array<{ id: CallAssistantTab; label: string }>
@@ -180,6 +226,93 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
       {/* Scrollable Body */}
       <main className="flex-1 overflow-y-auto px-4 py-5">
         <div className="max-w-3xl mx-auto space-y-5">
+          {/* 4-Pillar Honest Live Status Strip */}
+          <div
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+            data-testid="call-status-strip"
+          >
+            <div className="rounded-xl border border-slate-700/70 bg-[#0B122B] p-3 space-y-0.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                Permissions
+              </div>
+              <div
+                className={`text-xs font-bold ${
+                  !bridgeCapabilities.isConnected
+                    ? 'text-slate-300'
+                    : grantedPermCount === totalPermCount
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                }`}
+              >
+                {bridgeCapabilities.isConnected
+                  ? `${grantedPermCount}/${totalPermCount} Granted`
+                  : 'Web Browser'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-700/70 bg-[#0B122B] p-3 space-y-0.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                Call Detection
+              </div>
+              <div
+                className={`text-xs font-bold ${
+                  bridgeCapabilities.dialerRoleHeld || bridgeCapabilities.callScreeningRoleHeld
+                    ? 'text-emerald-300'
+                    : bridgeCapabilities.isConnected
+                      ? 'text-amber-300'
+                      : 'text-slate-300'
+                }`}
+              >
+                {bridgeCapabilities.dialerRoleHeld
+                  ? 'InCallService Active'
+                  : bridgeCapabilities.callScreeningRoleHeld
+                    ? 'Screening Active'
+                    : bridgeCapabilities.isConnected
+                      ? 'Role Needed'
+                      : 'Android Required'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-700/70 bg-[#0B122B] p-3 space-y-0.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                Audio Connection
+              </div>
+              <div
+                className={`text-xs font-bold ${
+                  telephonyStatus?.relay.supportsBidirectionalAudio
+                    ? 'text-emerald-300'
+                    : 'text-amber-300'
+                }`}
+              >
+                {telephonyStatus?.relay.supportsBidirectionalAudio
+                  ? 'Twilio Relay Ready'
+                  : 'Relay Not Configured'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-700/70 bg-[#0B122B] p-3 space-y-0.5">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                AI Availability
+              </div>
+              <div
+                className={`text-xs font-bold ${
+                  telephonyLoading
+                    ? 'text-sky-300'
+                    : telephonyStatus?.ai.available
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                }`}
+              >
+                {telephonyLoading
+                  ? 'Checking…'
+                  : telephonyStatus?.ai.primaryConfigured
+                    ? 'Gemini Ready'
+                    : telephonyStatus?.ai.backupConfigured
+                      ? 'Backup Ready'
+                      : 'Not Configured'}
+              </div>
+            </div>
+          </div>
           {/* Active Android Native Call Session (only appears when real native bridge granted permission) */}
           {activeNativeCall && (
             <CallAssistantSessionPanel
@@ -471,14 +604,22 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => void getNativeCallBridge()?.requestRole?.('call_screening')}
+                        onClick={() =>
+                          void getNativeCallBridge()
+                            ?.requestRole?.('call_screening')
+                            .then(() => onRefreshCapabilities?.())
+                        }
                         className="px-3 py-1.5 rounded-lg border border-sky-400/45 bg-sky-600/25 hover:bg-sky-600/40 text-xs font-semibold text-sky-100"
                       >
                         Request Call Screening Role
                       </button>
                       <button
                         type="button"
-                        onClick={() => void getNativeCallBridge()?.requestRole?.('dialer')}
+                        onClick={() =>
+                          void getNativeCallBridge()
+                            ?.requestRole?.('dialer')
+                            .then(() => onRefreshCapabilities?.())
+                        }
                         className="px-3 py-1.5 rounded-lg border border-violet-400/45 bg-violet-600/25 hover:bg-violet-600/40 text-xs font-semibold text-violet-100"
                       >
                         Request Default Dialer Role
@@ -489,6 +630,14 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
                         className="px-3 py-1.5 rounded-lg border border-slate-600 bg-[#121B3D] hover:bg-[#1B2858] text-xs font-semibold text-slate-200"
                       >
                         Open App Settings
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRefreshCapabilities?.()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-600 bg-[#121B3D] hover:bg-[#1B2858] text-xs font-semibold text-slate-200"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Refresh</span>
                       </button>
                     </div>
                   </div>
@@ -553,7 +702,9 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                void getNativeCallBridge()?.requestPermission?.(perm.androidConstant)
+                                void getNativeCallBridge()
+                                  ?.requestPermission?.(perm.androidConstant)
+                                  .then(() => onRefreshCapabilities?.())
                               }
                               className="px-2 py-0.5 rounded-md border border-sky-400/45 bg-sky-600/25 hover:bg-sky-600/40 text-[10px] font-semibold text-sky-100"
                             >
@@ -570,6 +721,159 @@ export const CallAssistantWorkspace: React.FC<CallAssistantWorkspaceProps> = ({
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2.5: CLOUD VOICE / SIP RELAY (TWILIO) */}
+          {tab === 'relay' && (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-cyan-400/30 bg-[#0A152C] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Wifi className="w-5 h-5 text-cyan-300" />
+                    <h3 className="text-sm font-bold text-white">
+                      Twilio Programmable Voice / SIP Relay
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadStatus();
+                      onRefreshCapabilities?.();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-950/50 hover:bg-cyan-900/60 text-xs font-semibold text-cyan-100"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${telephonyLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh Status</span>
+                  </button>
+                </div>
+
+                {telephonyError && (
+                  <div className="rounded-lg border border-rose-400/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-100">
+                    {telephonyError}
+                  </div>
+                )}
+
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {telephonyStatus?.relay.statusMessage ||
+                    'Checking server-side Twilio Voice / SIP relay status…'}
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-xl border border-slate-700/70 bg-[#080F22] p-3 flex items-center justify-between">
+                    <span className="text-slate-300">Provider Credentials</span>
+                    <span className={telephonyStatus?.relay.hasAccountSid && telephonyStatus?.relay.hasAuthToken ? 'text-emerald-300 font-bold' : 'text-amber-300 font-bold'}>
+                      {telephonyStatus?.relay.hasAccountSid && telephonyStatus?.relay.hasAuthToken ? 'Set' : 'Missing'}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-slate-700/70 bg-[#080F22] p-3 flex items-center justify-between">
+                    <span className="text-slate-300">Cloud Phone Number</span>
+                    <span className={telephonyStatus?.relay.hasPhoneNumber ? 'text-emerald-300 font-bold' : 'text-amber-300 font-bold'}>
+                      {telephonyStatus?.relay.maskedPhoneNumber || 'Not Set'}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-slate-700/70 bg-[#080F22] p-3 flex items-center justify-between">
+                    <span className="text-slate-300">Public HTTPS Webhook URL</span>
+                    <span className={telephonyStatus?.relay.hasWebhookBaseUrl ? 'text-emerald-300 font-bold' : 'text-amber-300 font-bold'}>
+                      {telephonyStatus?.relay.hasWebhookBaseUrl ? 'Valid HTTPS' : 'Not Set'}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-slate-700/70 bg-[#080F22] p-3 flex items-center justify-between">
+                    <span className="text-slate-300">Direct Human Handoff</span>
+                    <span className={telephonyStatus?.relay.supportsHumanHandoff ? 'text-emerald-300 font-bold' : 'text-slate-400 font-bold'}>
+                      {telephonyStatus?.relay.supportsHumanHandoff ? 'Enabled' : 'Optional / Off'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {telephonyStatus?.relay.webhookUrls && (
+                <div className="rounded-2xl border border-violet-500/30 bg-[#0C122E] p-5 space-y-2.5">
+                  <h4 className="text-xs font-bold text-white">
+                    Twilio Console Webhook URLs (HTTP POST)
+                  </h4>
+                  {(
+                    [
+                      ['Incoming Voice Webhook', 'voice', telephonyStatus.relay.webhookUrls.incomingVoice],
+                      ['Speech Gather Callback', 'gather', telephonyStatus.relay.webhookUrls.speechGather],
+                      ['Call Status Callback', 'status', telephonyStatus.relay.webhookUrls.callStatus],
+                    ] as const
+                  ).map(([label, key, url]) => (
+                    <div key={key} className="rounded-xl border border-slate-700/70 bg-[#070D20] p-3 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-300">{label}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(key, url)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-600 text-[10px] text-slate-200 hover:bg-slate-800"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedKey === key ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <div className="text-[11px] font-mono text-cyan-200 break-all">{url}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {telephonyStatus?.relay.forwardingCodes && (
+                <div className="rounded-2xl border border-emerald-400/25 bg-[#0A1726] p-5 space-y-2.5">
+                  <h4 className="text-xs font-bold text-white">
+                    Optional Conditional SIM Call Forwarding Codes
+                  </h4>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Dial these standard GSM codes from your phone app only if you want missed or
+                    busy normal SIM calls forwarded to your Twilio AI number. Carrier fees may apply.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                    <div className="rounded-lg border border-slate-700/70 bg-[#070D20] px-3 py-2 text-emerald-200">
+                      No Answer: {telephonyStatus.relay.forwardingCodes.noAnswer}
+                    </div>
+                    <div className="rounded-lg border border-slate-700/70 bg-[#070D20] px-3 py-2 text-emerald-200">
+                      Busy: {telephonyStatus.relay.forwardingCodes.busy}
+                    </div>
+                    <div className="rounded-lg border border-slate-700/70 bg-[#070D20] px-3 py-2 text-emerald-200">
+                      Unreachable: {telephonyStatus.relay.forwardingCodes.unreachable}
+                    </div>
+                    <div className="rounded-lg border border-rose-500/35 bg-[#1B1020] px-3 py-2 text-rose-200">
+                      Cancel All: {telephonyStatus.relay.forwardingCodes.cancelAll}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-amber-400/30 bg-[#181422] p-5 space-y-2.5 text-xs">
+                <div className="font-bold text-amber-200">
+                  Required Server Variables &amp; Estimated External Costs
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  {telephonyStatus?.relay.estimatedCostNote ||
+                    'Requires a Twilio phone number plus per-minute voice charges and a permanent HTTPS server.'}
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {(
+                    telephonyStatus?.relay.requiredEnvVars || [
+                      'TELEPHONY_PROVIDER',
+                      'TWILIO_ACCOUNT_SID',
+                      'TWILIO_AUTH_TOKEN',
+                      'TWILIO_PHONE_NUMBER',
+                      'TELEPHONY_WEBHOOK_BASE_URL',
+                    ]
+                  ).map((envName) => (
+                    <span
+                      key={envName}
+                      className="px-2 py-0.5 rounded border border-slate-600/80 bg-[#0A0F24] font-mono text-[10px] text-sky-200"
+                    >
+                      {envName}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[11px] text-emerald-200 pt-1">
+                  Privacy: TwiML responses strictly contain zero &lt;Record&gt; tags, enforce AI
+                  disclosure on the first greeting, and verify X-Twilio-Signature HMAC headers.
+                </p>
               </div>
             </div>
           )}

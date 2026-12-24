@@ -32,6 +32,8 @@ object CallStateRegistry {
     private val answerLocks = ConcurrentHashMap<String, AtomicBoolean>()
     private val declineLocks = ConcurrentHashMap<String, AtomicBoolean>()
     private val listeners = ConcurrentHashMap.newKeySet<Listener>()
+    @Volatile
+    private var latestPendingIncomingCall: TrackedCallInfo? = null
 
     fun addListener(listener: Listener) {
         listeners.add(listener)
@@ -40,6 +42,8 @@ object CallStateRegistry {
     fun removeListener(listener: Listener) {
         listeners.remove(listener)
     }
+
+    fun getLatestPendingIncomingCall(): TrackedCallInfo? = latestPendingIncomingCall
 
     fun registerTelecomCall(
         call: Call,
@@ -67,12 +71,13 @@ object CallStateRegistry {
         callInfoMap[callId] = info
         answerLocks[callId] = AtomicBoolean(false)
         declineLocks[callId] = AtomicBoolean(false)
+        latestPendingIncomingCall = info
 
         listeners.forEach { it.onIncomingCall(info) }
         return info
     }
 
-    fun notifyScreeningCall(callerNumber: String?, callerName: String?) {
+    fun notifyScreeningCall(callerNumber: String?, callerName: String?): TrackedCallInfo {
         val info = TrackedCallInfo(
             callId = "max-screen-${UUID.randomUUID()}",
             callerName = callerName?.takeIf { it.isNotBlank() }?.take(120),
@@ -81,7 +86,9 @@ object CallStateRegistry {
             detectedAt = System.currentTimeMillis(),
             hasAudioBridge = false,
         )
+        latestPendingIncomingCall = info
         listeners.forEach { it.onIncomingCall(info) }
+        return info
     }
 
     fun unregisterTelecomCall(call: Call) {
@@ -90,6 +97,9 @@ object CallStateRegistry {
         callInfoMap.remove(callId)
         answerLocks.remove(callId)
         declineLocks.remove(callId)
+        if (latestPendingIncomingCall?.callId == callId) {
+            latestPendingIncomingCall = null
+        }
         listeners.forEach { it.onCallEnded(callId) }
     }
 
@@ -113,6 +123,9 @@ object CallStateRegistry {
 
         return try {
             call.answer(VideoProfile.STATE_AUDIO_ONLY)
+            if (latestPendingIncomingCall?.callId == callId) {
+                latestPendingIncomingCall = null
+            }
             true to null
         } catch (ex: SecurityException) {
             lock.set(false)
@@ -134,6 +147,9 @@ object CallStateRegistry {
 
         return try {
             call.reject(false, null)
+            if (latestPendingIncomingCall?.callId == callId) {
+                latestPendingIncomingCall = null
+            }
             true to null
         } catch (ex: Throwable) {
             lock.set(false)
@@ -145,6 +161,9 @@ object CallStateRegistry {
         val call = callObjects[callId] ?: return false to "Call is no longer active."
         return try {
             call.disconnect()
+            if (latestPendingIncomingCall?.callId == callId) {
+                latestPendingIncomingCall = null
+            }
             true to null
         } catch (ex: Throwable) {
             false to "Failed to disconnect call: ${ex.message}"
